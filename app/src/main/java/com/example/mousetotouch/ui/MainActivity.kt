@@ -2,25 +2,15 @@ package com.example.mousetotouch.ui
 
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.mousetotouch.OverlayService
 import com.example.mousetotouch.databinding.ActivityMainBinding
 import rikka.shizuku.Shizuku
 
-/**
- * Tela única: concede as 3 permissões necessárias (Shizuku, overlay,
- * Acessibilidade) e inicia o OverlayService.
- *
- * NOTA: a superfície da API do Shizuku muda entre versões (vimos isso na
- * prática com o newProcess). Os métodos abaixo seguem o padrão do app de
- * demonstração oficial (RikkaApps/Shizuku-API) — se algo não compilar
- * por causa de uma atualização da lib, vale checar o demo atual no
- * GitHub antes de tentar outra coisa.
- */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
@@ -34,17 +24,16 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         binding.btnShizuku.setOnClickListener { requestShizukuPermission() }
-        binding.btnOverlay.setOnClickListener { requestOverlayPermission() }
         binding.btnAccessibility.setOnClickListener { openAccessibilitySettings() }
-        binding.btnStart.setOnClickListener { startOverlayService() }
+        binding.btnStart.setOnClickListener { startMouseCapture() }
 
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         updateShizukuStatus()
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        super.onDestroy()
     }
 
     private fun requestShizukuPermission() {
@@ -54,29 +43,21 @@ class MainActivity : AppCompatActivity() {
             } else {
                 Shizuku.requestPermission(0)
             }
-        } catch (e: Exception) {
-            binding.tvStatus.text = "Shizuku não está rodando. Abra o app Shizuku primeiro."
+        } catch (_: Exception) {
+            binding.tvStatus.text = "Shizuku não está rodando. Abra o Shizuku primeiro."
         }
     }
 
     private fun updateShizukuStatus() {
         val granted = try {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
         binding.tvStatus.text = if (granted) {
-            "Shizuku: permissão concedida ✅"
+            "Shizuku: permissão concedida ✓"
         } else {
-            "Shizuku: sem permissão ❌ (abra o app Shizuku e ative)"
-        }
-    }
-
-    private fun requestOverlayPermission() {
-        if (!Settings.canDrawOverlays(this)) {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            )
+            "Shizuku: sem permissão. Inicie-o e autorize o Lala."
         }
     }
 
@@ -84,15 +65,34 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
-    private fun startOverlayService() {
-        val devicePath = binding.editDevicePath.text.toString().ifBlank { "/dev/input/event8" }
-        val intent = Intent(this, OverlayService::class.java).apply {
-            putExtra(OverlayService.EXTRA_DEVICE_PATH, devicePath)
+    private fun startMouseCapture() {
+        val hasShizukuPermission = try {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
         }
+
+        if (!hasShizukuPermission) {
+            Toast.makeText(this, "Inicie o Shizuku e conceda a permissão ao Lala.", Toast.LENGTH_LONG).show()
+            requestShizukuPermission()
+            return
+        }
+
+        val path = binding.editDevicePath.text.toString().trim()
+        val intent = Intent(this, OverlayService::class.java).apply {
+            if (path.isNotEmpty()) putExtra(OverlayService.EXTRA_DEVICE_PATH, path)
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
             startService(intent)
         }
+
+        Toast.makeText(
+            this,
+            if (path.isEmpty()) "Procurando o mouse automaticamente..." else "Iniciando captura em $path",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }
