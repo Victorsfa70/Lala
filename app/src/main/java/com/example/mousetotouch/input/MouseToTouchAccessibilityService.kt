@@ -8,36 +8,25 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Injeta toques sintéticos no app em primeiro plano usando a API PÚBLICA
- * de Acessibilidade do Android (AccessibilityService.dispatchGesture).
+ * Envia um toque contínuo pelo serviço de Acessibilidade.
  *
- * Essa é a mesma abordagem documentada publicamente pelo concorrente GG
- * Mouse Pro: usar Acessibilidade pra criar uma camada de toque virtual,
- * em vez de injeção via InputManager (que exigiria MONITOR_INPUT/
- * INJECT_EVENTS — permissões que o shell não tem completamente, como já
- * confirmamos).
- *
- * IMPORTANTE: diferente da captura do mouse (que precisa de Shizuku),
- * essa parte só precisa que o usuário habilite o serviço em:
- * Configurações > Acessibilidade > MouseToTouch. É uma permissão normal,
- * concedida pelo próprio usuário, sem Shizuku/root.
+ * Cada continuação precisa começar exatamente no último ponto do traço
+ * anterior. Guardamos lastX/lastY e criamos uma linha até o novo ponto.
  */
 class MouseToTouchAccessibilityService : AccessibilityService() {
 
     companion object {
-        // Referência estática simples pro resto do app conseguir chamar
-        // os métodos sem precisar de bind/AIDL.
+        @Volatile
         var instance: MouseToTouchAccessibilityService? = null
             private set
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Controla a continuidade do "dedo virtual" — precisamos saber se já
-    // existe um toque em andamento pra decidir entre iniciar um novo
-    // (ACTION_DOWN implícito) ou continuar o atual (willContinue=true).
-    private var dragInProgress = false
+    @Volatile private var dragInProgress = false
     private var lastStrokeId: GestureDescription.StrokeDescription? = null
+    private var lastX = 0f
+    private var lastY = 0f
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -45,75 +34,73 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        dragInProgress = false
+        lastStrokeId = null
+        if (instance === this) instance = null
         super.onDestroy()
-        instance = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Não precisamos reagir a eventos de acessibilidade — só usamos
-        // dispatchGesture — mas o método precisa existir (classe abstrata).
+        // O serviço só é usado para dispatchGesture().
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        dragInProgress = false
+        lastStrokeId = null
+    }
 
-    /**
-     * Inicia um novo "dedo virtual" numa posição (equivalente a um
-     * ACTION_DOWN de toque). Chame uma vez ao começar o drag de câmera.
-     */
+    @Synchronized
     fun startDrag(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        // duration curta + willContinue=true: sinaliza que esse toque vai
-        // ser estendido por chamadas futuras de continueDrag(), em vez de
-        // ser solto imediatamente.
-        val stroke = GestureDescription.StrokeDescription(
-            path, /* startTime = */ 0, /* duration = */ 16, /* willContinue = */ true
-        )
+        val stroke = GestureDescription.StrokeDescription(path, 0, 16, true)
         lastStrokeId = stroke
+        lastX = x
+        lastY = y
         dragInProgress = true
         dispatch(stroke)
     }
 
-    /**
-     * Estende o drag em andamento até uma nova posição. Chame
-     * continuamente conforme o mouse se move (já traduzido pelo
-     * RawMouseReader + acumulador de posição virtual).
-     */
+    @Synchronized
     fun continueDrag(x: Float, y: Float) {
         val previous = lastStrokeId ?: return
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = previous.continueStroke(
-            path, /* startTime = */ 0, /* duration = */ 16, /* willContinue = */ true
-        )
+        if (!dragInProgress || (x == lastX && y == lastY)) return
+
+        // A continuação começa exatamente onde terminou o traço anterior.
+        val path = Path().apply {
+            moveTo(lastX, lastY)
+            lineTo(x, y)
+        }
+
+        val stroke = previous.continueStroke(path, 0, 16, true)
         lastStrokeId = stroke
+        lastX = x
+        lastY = y
         dispatch(stroke)
     }
 
-    /**
-     * Solta o "dedo virtual" (equivalente a um ACTION_UP). Chame quando
-     * o jogador soltar o botão de "olhar" ou quando recentralizarmos o
-     * cursor virtual pra evitar a borda da tela.
-     */
+    @Synchronized
     fun endDrag(x: Float, y: Float) {
         val previous = lastStrokeId
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = if (previous != null) {
-            previous.continueStroke(path, 0, 16, false) // willContinue = false → solta
-        } else {
-            GestureDescription.StrokeDescription(path, 0, 16, false)
+        if (!dragInProgress || previous == null) {
+            dragInProgress = false
+            lastStrokeId = null
+            return
         }
+
+        val path = Path().apply {
+            moveTo(lastX, lastY)
+            if (x != lastX || y != lastY) lineTo(x, y)
+        }
+
+        val finalStroke = previous.continueStroke(path, 0, 16, false)
+        lastX = x
+        lastY = y
         dragInProgress = false
         lastStrokeId = null
-        dispatch(stroke)
+        dispatch(finalStroke)
     }
 
     fun isDragInProgress(): Boolean = dragInProgress
-
-    /** Toque simples (clique único) numa coordenada — ex: botão esquerdo do mouse. */
-    fun dispatchTap(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 50)
-        dispatch(stroke)
-    }
 
     private fun dispatch(stroke: GestureDescription.StrokeDescription) {
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -122,15 +109,3 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
         }
     }
 }
-
-/*
-    NOTA HONESTA SOBRE TIMING:
-
-    Os valores de "duration" (16ms acima, ~1 frame a 60fps) são um ponto
-    de partida razoável, mas a responsividade real do "olhar" via
-    dispatchGesture pode ter uma latência perceptível comparada a um
-    toque real — isso é uma limitação conhecida dessa API (ela foi
-    desenhada pra automação de testes/acessibilidade, não pra input de
-    jogo em tempo real). Espere precisar ajustar esse valor e a forma de
-    "debounce" das chamadas continueDrag() testando direto no Roblox.
-*/
