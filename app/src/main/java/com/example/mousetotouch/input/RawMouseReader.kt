@@ -4,105 +4,157 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 
 /**
- * Lê o stream de eventos brutos do mouse físico via "getevent", executado
- * com privilégio de shell através do Shizuku.
+ * Captura eventos relativos do mouse físico usando getevent via Shizuku.
  *
- * POR QUE ISSO FUNCIONA SEM MONITOR_INPUT:
- * Não estamos usando a API Java de alto nível do InputManager (que exige
- * a permissão de sistema MONITOR_INPUT, que o shell nunca tem). Em vez
- * disso, lemos diretamente o stdout do binário "getevent", que por sua
- * vez lê o nó de dispositivo bruto (/dev/input/eventX) usando permissão
- * de arquivo Unix — algo que o shell historicamente tem (é por isso que
- * "adb shell getevent" sempre funcionou sem root). Confirmado funcionando
- * no MIUI 14 (testado no device real).
- *
- * SOBRE O newProcess VIA REFLECTION:
- * Nas versões recentes da Shizuku-API, Shizuku.newProcess() foi marcado
- * como não-público (o time está migrando todo mundo pra UserService).
- * Por enquanto, chamamos via reflection — é o workaround confirmado pela
- * própria comunidade de devs do Shizuku (issue #276 do repositório).
- * Se isso parar de funcionar em uma atualização futura do Shizuku, o
- * caminho definitivo é migrar pra Shizuku.UserService (ver nota no final
- * do arquivo).
+ * A saída de getevent inclui um prefixo com /dev/input/eventX:. O parser
+ * remove esse prefixo antes de interpretar EV_REL / EV_KEY.
  */
 class RawMouseReader(
-    private val devicePath: String, // ex: "/dev/input/event8"
+    private val requestedDevicePath: String?,
     private val onDelta: (dx: Int, dy: Int) -> Unit,
-    private val onButton: (button: MouseButton, pressed: Boolean) -> Unit
+    private val onButton: (button: MouseButton, pressed: Boolean) -> Unit,
+    private val onStatus: (message: String) -> Unit
 ) {
     enum class MouseButton { LEFT, RIGHT, MIDDLE }
 
     @Volatile private var running = false
-    private var remoteProcess: Any? = null // na prática: rikka.shizuku.ShizukuRemoteProcess
+    @Volatile private var remoteProcess: Any? = null
     private var readerThread: Thread? = null
 
     fun start() {
         if (running) return
         running = true
 
-        readerThread = Thread {
+        readerThread = Thread({
             try {
-                remoteProcess = runShizukuProcess(arrayOf("getevent", "-l", devicePath))
-                val inputStream = remoteProcess!!.javaClass
-                    .getMethod("getInputStream")
-                    .invoke(remoteProcess) as java.io.InputStream
+                val devicePath = requestedDevicePath
+                    ?.trim()
+                    ?.takeIf { it.matches(Regex("/dev/input/event\\d+")) }
+                    ?: discoverMouseDevice()
 
-                val reader = BufferedReader(InputStreamReader(inputStream))
-                var pendingDx = 0
-                var pendingDy = 0
-
-                while (running) {
-                    val line = reader.readLine() ?: break
-                    val parts = line.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                    if (parts.size < 3) continue
-
-                    val type = parts[0]
-                    val code = parts[1]
-                    val value = parts[2]
-
-                    when {
-                        type == "EV_SYN" && code == "SYN_REPORT" -> {
-                            if (pendingDx != 0 || pendingDy != 0) {
-                                onDelta(pendingDx, pendingDy)
-                                pendingDx = 0
-                                pendingDy = 0
-                            }
-                        }
-                        type == "EV_REL" && code == "REL_X" -> pendingDx += hexToSignedInt(value)
-                        type == "EV_REL" && code == "REL_Y" -> pendingDy += hexToSignedInt(value)
-
-                        type == "EV_KEY" && code == "BTN_MOUSE"  -> onButton(MouseButton.LEFT, value == "DOWN")
-                        type == "EV_KEY" && code == "BTN_RIGHT"  -> onButton(MouseButton.RIGHT, value == "DOWN")
-                        type == "EV_KEY" && code == "BTN_MIDDLE" -> onButton(MouseButton.MIDDLE, value == "DOWN")
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                onStatus("Mouse detectado em $devicePath. Aguardando movimentos...")
+                readMouseEvents(devicePath)
+                if (running) onStatus("A leitura do mouse foi encerrada.")
+            } catch (error: Exception) {
+                val cause = error.cause ?: error
+                onStatus("Falha na captura: ${cause.message ?: cause.javaClass.simpleName}")
+            } finally {
+                running = false
+                destroyProcess()
             }
+        }, "Lala-MouseReader").apply {
+            isDaemon = true
+            start()
         }
-        readerThread?.isDaemon = true
-        readerThread?.start()
     }
 
     fun stop() {
         running = false
+        destroyProcess()
         readerThread?.interrupt()
-        try {
-            remoteProcess?.javaClass?.getMethod("destroy")?.invoke(remoteProcess)
-        } catch (_: Exception) { /* já encerrado, ignora */ }
-    }
-
-    /** Converte um hex de 32 bits (complemento de dois) pro Int com sinal correto. */
-    private fun hexToSignedInt(hex: String): Int {
-        return hex.toLong(16).toInt() // o overflow intencional já resolve o sinal
+        readerThread = null
     }
 
     /**
-     * Chama Shizuku.newProcess(cmd, env, dir) via reflection.
-     * Workaround necessário porque o método foi ocultado em versões
-     * recentes da Shizuku-API (ver issue #276 do RikkaApps/Shizuku-API).
+     * Procura um dispositivo que anuncie movimento relativo X/Y e botão
+     * direito. Isso evita assumir que o mouse do Note10+ seja event8.
      */
-    private fun runShizukuProcess(cmd: Array<String>): Any {
+    private fun discoverMouseDevice(): String {
+        onStatus("Procurando o mouse físico...")
+        val process = runShizukuProcess(arrayOf("getevent", "-lp"))
+        remoteProcess = process
+
+        val output = try {
+            val stream = process.javaClass.getMethod("getInputStream").invoke(process) as java.io.InputStream
+            stream.bufferedReader().use { it.readText() }
+        } finally {
+            destroyProcess()
+        }
+
+        val blocks = output.split(Regex("(?=add device\\s+\\d+:)"))
+        val candidates = blocks.mapNotNull { block ->
+            val path = Regex("add device\\s+\\d+:\\s*(/dev/input/event\\d+)")
+                .find(block)?.groupValues?.getOrNull(1) ?: return@mapNotNull null
+            val hasX = block.contains("REL_X")
+            val hasY = block.contains("REL_Y")
+            val hasRight = block.contains("BTN_RIGHT")
+            val hasLeft = block.contains("BTN_LEFT") || block.contains("BTN_MOUSE")
+            if (hasX && hasY && hasRight && hasLeft) {
+                val name = Regex("""name:\s*"([^"]+)"""")
+                    .find(block)?.groupValues?.getOrNull(1).orEmpty()
+                val score = (if (name.contains("mouse", true)) 4 else 0) +
+                    (if (name.contains("usb", true) || name.contains("bluetooth", true)) 2 else 0)
+                Triple(path, name, score)
+            } else {
+                null
+            }
+        }
+
+        return candidates.maxByOrNull { it.third }?.first
+            ?: throw IllegalStateException(
+                "Não encontrei mouse com REL_X, REL_Y e BTN_RIGHT. Confira se o mouse está conectado e se o Shizuku tem permissão."
+            )
+    }
+
+    private fun readMouseEvents(devicePath: String) {
+        val process = runShizukuProcess(arrayOf("getevent", "-lt", devicePath))
+        remoteProcess = process
+        val stream = process.javaClass.getMethod("getInputStream").invoke(process) as java.io.InputStream
+        val reader = BufferedReader(InputStreamReader(stream))
+
+        var pendingDx = 0
+        var pendingDy = 0
+
+        while (running) {
+            val line = reader.readLine() ?: break
+            val eventStart = line.indexOf("EV_")
+            if (eventStart < 0) continue
+
+            // Exemplos:
+            // /dev/input/event7: EV_REL REL_X 00000001
+            // [ 123.45] /dev/input/event7: EV_KEY BTN_RIGHT DOWN
+            val parts = line.substring(eventStart).trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+            if (parts.size < 3) continue
+
+            val type = parts[0]
+            val code = parts[1]
+            val value = parts[2]
+
+            when {
+                type == "EV_REL" && code == "REL_X" -> pendingDx += hexToSignedInt(value)
+                type == "EV_REL" && code == "REL_Y" -> pendingDy += hexToSignedInt(value)
+
+                type == "EV_SYN" && code == "SYN_REPORT" -> {
+                    if (pendingDx != 0 || pendingDy != 0) {
+                        onDelta(pendingDx, pendingDy)
+                        pendingDx = 0
+                        pendingDy = 0
+                    }
+                }
+
+                type == "EV_KEY" -> {
+                    val pressed = value.equals("DOWN", true) ||
+                        value.equals("00000001", true) ||
+                        value.equals("1", true)
+                    when (code) {
+                        "BTN_LEFT", "BTN_MOUSE" -> onButton(MouseButton.LEFT, pressed)
+                        "BTN_RIGHT" -> onButton(MouseButton.RIGHT, pressed)
+                        "BTN_MIDDLE" -> onButton(MouseButton.MIDDLE, pressed)
+                    }
+                }
+            }
+        }
+        reader.close()
+    }
+
+    private fun hexToSignedInt(value: String): Int {
+        val normalized = value.removePrefix("0x").removePrefix("0X")
+        return normalized.toLong(16).toInt()
+    }
+
+    private fun runShizukuProcess(command: Array<String>): Any {
         val shizukuClass = Class.forName("rikka.shizuku.Shizuku")
         val method = shizukuClass.getDeclaredMethod(
             "newProcess",
@@ -111,21 +163,18 @@ class RawMouseReader(
             String::class.java
         )
         method.isAccessible = true
-        return method.invoke(null, cmd, null, null)
-            ?: throw IllegalStateException("Shizuku.newProcess retornou null — Shizuku está rodando e com permissão concedida?")
+        return method.invoke(null, command, null, null)
+            ?: throw IllegalStateException("Shizuku não iniciou o processo. Confira se está ativo e autorizado.")
+    }
+
+    private fun destroyProcess() {
+        val process = remoteProcess ?: return
+        try {
+            process.javaClass.getMethod("destroy").invoke(process)
+        } catch (_: Exception) {
+            // O processo pode já ter terminado.
+        } finally {
+            remoteProcess = null
+        }
     }
 }
-
-/*
-    NOTA SOBRE O FUTURO (UserService):
-
-    Se uma atualização do Shizuku remover de vez o newProcess (mesmo via
-    reflection), o caminho oficial recomendado é Shizuku.UserService:
-    em vez de rodar um comando de texto, você sobe um processo separado
-    rodando SEU PRÓPRIO código Kotlin/Java com privilégio de shell,
-    conectado ao app principal via AIDL/Binder. É mais robusto (binário,
-    não depende de parsear texto do getevent) mas exige configurar um
-    serviço AIDL à parte. Por enquanto, pra prototipagem rápida, o
-    newProcess via reflection já está validado funcionando no seu
-    aparelho — migramos pra UserService depois, se necessário.
-*/
