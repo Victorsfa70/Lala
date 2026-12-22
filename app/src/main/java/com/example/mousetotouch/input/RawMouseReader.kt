@@ -80,7 +80,7 @@ class RawMouseReader(
             val hasRight = block.contains("BTN_RIGHT")
             val hasLeft = block.contains("BTN_LEFT") || block.contains("BTN_MOUSE")
             if (hasX && hasY && hasRight && hasLeft) {
-                val name = Regex("""name:\s*"([^"]+)"""")
+                val name = Regex("name:\\s*\\\"([^\\\"]+)\\\"")
                     .find(block)?.groupValues?.getOrNull(1).orEmpty()
                 val score = (if (name.contains("mouse", true)) 4 else 0) +
                     (if (name.contains("usb", true) || name.contains("bluetooth", true)) 2 else 0)
