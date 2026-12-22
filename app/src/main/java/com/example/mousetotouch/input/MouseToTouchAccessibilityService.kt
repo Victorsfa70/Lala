@@ -3,15 +3,15 @@ package com.example.mousetotouch.input
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 
 /**
  * Envia um toque contínuo pelo serviço de Acessibilidade.
- *
- * Cada continuação precisa começar exatamente no último ponto do traço
- * anterior. Guardamos lastX/lastY e criamos uma linha até o novo ponto.
+ * Continuações começam no último ponto do traço anterior.
  */
 class MouseToTouchAccessibilityService : AccessibilityService() {
 
@@ -24,6 +24,7 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var dragInProgress = false
+    @Volatile private var targetDisplayId = Display.DEFAULT_DISPLAY
     private var lastStrokeId: GestureDescription.StrokeDescription? = null
     private var lastX = 0f
     private var lastY = 0f
@@ -49,6 +50,10 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
         lastStrokeId = null
     }
 
+    fun setTargetDisplayId(displayId: Int) {
+        targetDisplayId = displayId
+    }
+
     @Synchronized
     fun startDrag(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
@@ -65,7 +70,6 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
         val previous = lastStrokeId ?: return
         if (!dragInProgress || (x == lastX && y == lastY)) return
 
-        // A continuação começa exatamente onde terminou o traço anterior.
         val path = Path().apply {
             moveTo(lastX, lastY)
             lineTo(x, y)
@@ -103,7 +107,12 @@ class MouseToTouchAccessibilityService : AccessibilityService() {
     fun isDragInProgress(): Boolean = dragInProgress
 
     private fun dispatch(stroke: GestureDescription.StrokeDescription) {
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val builder = GestureDescription.Builder().addStroke(stroke)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setDisplayId(targetDisplayId)
+        }
+        val gesture = builder.build()
+
         mainHandler.post {
             dispatchGesture(gesture, null, null)
         }
