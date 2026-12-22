@@ -120,11 +120,9 @@ class OverlayService : Service() {
                 }
             }
 
-            RawMouseReader.MouseButton.LEFT -> {
-                if (pressed && !rightButtonDown && accessibility != null) {
-                    accessibility.dispatchTap(virtualX, virtualY)
-                }
-            }
+            // O clique esquerdo continua sendo tratado nativamente pelo Android/jogo.
+            // Não simulamos um toque no centro porque o Lala não rastreia o cursor nativo.
+            RawMouseReader.MouseButton.LEFT -> Unit
 
             RawMouseReader.MouseButton.MIDDLE -> Unit
         }
