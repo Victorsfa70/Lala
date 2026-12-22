@@ -1,115 +1,47 @@
-# Mouse to Touch
+# Lala — Mouse to Touch
 
-App Android que traduz movimento de mouse físico (USB/Bluetooth) em toques
-sintéticos, contornando o limite de borda do cursor nativo do Android —
-pensado originalmente pra resolver a câmera/look no Roblox mobile, mas
-funciona em qualquer jogo.
+Aplicativo Android experimental que lê o movimento relativo de um mouse físico e o converte em um gesto de toque contínuo. Foi pensado para testar movimento de câmera em jogos Android, incluindo Roblox.
 
-## Status
+## Estado real do projeto
 
-🧪 **Prototótipo funcional, não testado em produção.** A parte de captura
-do mouse (Shizuku + leitura crua de `/dev/input/eventX`) foi **validada
-manualmente** num POCO M3 Pro 5G rodando MIUI 14, sem root — confirmamos
-que o stream de `REL_X`/`REL_Y` chega em tempo real via shell. A parte de
-injeção de toque (`AccessibilityService.dispatchGesture`) e a lógica de
-"arrastar e recentralizar" ainda **não foram testadas em um jogo real** —
-espere precisar ajustar sensibilidade, timing e o mapeamento de botões.
+⚠️ **Experimental. Ainda não há garantia de funcionamento em todos os aparelhos ou jogos.** A captura de eventos depende de o Shizuku conseguir executar `getevent` e ler o dispositivo de entrada do mouse. A injeção usa `AccessibilityService.dispatchGesture()`, uma API de acessibilidade que pode ter latência e não equivale a entrada nativa de mouse.
 
-## Como funciona (arquitetura)
+## Como funciona
 
-```
-[Mouse físico]
-     │ deltas relativos brutos (REL_X, REL_Y, BTN_*)
-     ▼
-/dev/input/eventX   ← lido via "getevent -l", rodado com privilégio de
-     │                 shell através do Shizuku (RawMouseReader.kt)
-     ▼
-[OverlayService] acumula um "cursor virtual" (x, y) sem limite de tela,
-     │            recentralizando perto da borda (igual um dedo real
-     │            faria ao soltar e tocar de novo)
-     │
-     ├──► [Overlay cosmético] desenha um quadrado vermelho na posição
-     │     virtual (TYPE_APPLICATION_OVERLAY, NOT_FOCUSABLE, NOT_TOUCHABLE
-     │     — nunca rouba foco de teclado nem intercepta toque)
-     │
-     └──► [MouseToTouchAccessibilityService] injeta o gesto de toque
-           real no app em primeiro plano via dispatchGesture()
-           │
-           ▼
-     [Jogo] recebe MotionEvent de toque normal — não sabe que não é
-            um dedo de verdade.
-```
+1. O Shizuku executa `getevent -lp` para procurar automaticamente um dispositivo com movimento relativo X/Y e botões esquerdo/direito.
+2. O app lê os eventos `REL_X`, `REL_Y` e `BTN_RIGHT` do dispositivo escolhido.
+3. Enquanto o botão direito estiver pressionado, o Lala envia um gesto de toque contínuo. Ao soltar o botão direito, encerra o gesto.
+4. O botão esquerdo gera um toque simples.
 
-### Por que duas permissões diferentes (Shizuku + Acessibilidade)?
+O antigo quadrado vermelho foi removido. Ele era apenas decorativo e não participava do controle.
 
-Tentamos originalmente usar só Shizuku pra tudo (captura E injeção via
-`InputManager.injectInputEvent`), mas o shell (uid 2000) **não tem** a
-permissão `MONITOR_INPUT`/equivalente pra essa parte de alto nível —
-isso é uma checagem feita no `system_server`, não dá pra contornar nem
-com Shizuku. A solução (confirmada pela forma como o concorrente
-**GG Mouse Pro** descreve publicamente seu próprio funcionamento) é
-separar os dois problemas:
+## Compilar
 
-| Parte | Mecanismo | Permissão necessária |
-|---|---|---|
-| Capturar o mouse sem limite de borda | leitura crua de `/dev/input/eventX` via `getevent` | Shizuku (shell) |
-| Injetar o toque no jogo | `AccessibilityService.dispatchGesture()` | Acessibilidade (concedida normalmente pelo usuário, sem Shizuku) |
+O workflow em `.github/workflows/build.yml` compila automaticamente ao enviar alterações para a branch `main`, ou manualmente pela aba Actions.
 
-## Setup pra compilar
+Quando terminar:
+1. Abra a execução **Build APK** na aba Actions.
+2. Baixe o artifact `mouse-to-touch-debug-apk`.
+3. Extraia o ZIP e instale `app-debug.apk`.
 
-1. Crie um repositório no GitHub e suba todo este diretório (`git init`,
-   `git add .`, `git commit`, `git push`).
-2. O workflow em `.github/workflows/build.yml` já compila automaticamente
-   a cada push na branch `main` (ou clique em "Run workflow" manualmente
-   na aba Actions do GitHub).
-3. Quando o workflow terminar, baixe o APK em **Actions → (o run) →
-   Artifacts → mouse-to-touch-debug-apk**.
-4. No celular: habilite "Instalar apps desconhecidos" pra poder
-   instalar esse APK (ele não é assinado pra loja, é build de debug).
+## Configurar no Android
 
-## Setup no aparelho (depois de instalar o APK)
+1. Instale e inicie o Shizuku usando Depuração sem fio.
+2. Abra o Lala e toque em **Conceder permissão Shizuku**.
+3. Ative o serviço **Mouse to Touch** nas configurações de Acessibilidade.
+4. Deixe o campo de dispositivo vazio para detecção automática. Só informe `/dev/input/eventX` manualmente se a detecção automática falhar e você souber o caminho correto.
+5. Toque em **Iniciar captura**.
+6. Confira a notificação do Lala. Ela informa se encontrou o mouse ou se houve falha.
+7. No jogo, segure o botão direito para iniciar o movimento da câmera e solte para encerrar.
 
-1. Tenha o **Shizuku** instalado e rodando (via wireless debugging —
-   Configurações > Opções do desenvolvedor > Depuração sem fio — ou via
-   ADB com PC).
-2. Abra o Mouse to Touch e toque em:
-   - **1. Conceder permissão Shizuku**
-   - **2. Conceder permissão de overlay**
-   - **3. Habilitar serviço de Acessibilidade** (vai abrir as
-     Configurações do Android — procure "Mouse to Touch" na lista e
-     ative)
-3. Confirme/ajuste o caminho do dispositivo do mouse (no seu aparelho,
-   foi `/dev/input/event8` — pode ser diferente; descubra rodando
-   `adb shell getevent -lp` e procurando o device com `REL_X`/`REL_Y`).
-4. Toque em **▶ Iniciar captura**.
-5. Abra o jogo e teste.
+## Limitações conhecidas
 
-## Pontos pra ajustar/testar (não é plug-and-play ainda)
+- Se o sistema não permitir que o Shizuku leia o dispositivo `/dev/input/eventX`, a captura falhará.
+- A lista de dispositivos pode conter touchpads e outros dispositivos. A detecção procura movimento relativo X/Y e botões esquerdo/direito, mas alguns fabricantes expõem os dispositivos de forma diferente.
+- `dispatchGesture()` foi criada para acessibilidade e automação, não para jogos em tempo real. Pode haver atraso, interrupção ou incompatibilidade com determinados jogos.
+- O toque sintético pode não ser interpretado pelo Roblox exatamente como um movimento de mouse com botão direito. Este comportamento precisa ser testado no aparelho e no jogo.
+- A mira visual/overlay não é necessária e foi removida.
 
-- **Sensibilidade** (`sensitivity` em `OverlayService.kt`) e **margem de
-  borda** (`edgeMargin`) provavelmente vão precisar de ajuste fino pro
-  seu jogo específico.
-- **Timing do `dispatchGesture`** (`durationMs` no
-  `MouseToTouchAccessibilityService.kt`): essa API foi desenhada pra
-  automação/acessibilidade, não pra input de jogo em tempo real — pode
-  ter latência perceptível. Vale testar e ajustar.
-- **Mapeamento de botões**: só o botão esquerdo está mapeado pra toque
-  (clique) por padrão. Botão direito/scroll ficaram como `TODO`.
-- **`Shizuku.newProcess` via reflection**: usamos isso porque é o
-  workaround confirmado pela comunidade pra versões recentes da
-  Shizuku-API (o método foi ocultado, ver
-  [issue #276](https://github.com/RikkaApps/Shizuku-API/issues/276)).
-  Se parar de funcionar numa atualização futura do Shizuku, o caminho
-  oficial recomendado é migrar pra `Shizuku.UserService`.
-- **Versão da dependência do Shizuku** (`dev.rikka.shizuku:api:13.1.5`
-  no `app/build.gradle`): confira se ainda é a versão mais recente em
-  https://github.com/RikkaApps/Shizuku-API antes de compilar, caso a
-  resolução de dependência falhe.
+## Segurança
 
-## Aviso
-
-Isso é uma ferramenta de acessibilidade/conveniência pra uso pessoal —
-no mesmo espírito de apps como Panda Mouse Pro e GG Mouse Pro. Usar
-mouse/teclado em jogos balanceados pra touch pode violar os termos de
-serviço de alguns jogos ou ser considerado vantagem mecânica em modos
-competitivos — isso é uma decisão sua, não uma questão técnica.
+O Lala pede permissões de Shizuku e Acessibilidade porque precisa ler eventos de entrada e enviar gestos. Conceda essas permissões apenas se confiar no código. O projeto é experimental e deve ser usado por sua conta e risco.
