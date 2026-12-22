@@ -1,66 +1,106 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="24dp"
-    android:gravity="center_horizontal">
+    android:fillViewport="true">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/app_name"
-        android:textSize="22sp"
-        android:textStyle="bold"
-        android:layout_marginBottom="24dp" />
-
-    <TextView
-        android:id="@+id/tvStatus"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Shizuku: verificando..."
-        android:layout_marginBottom="24dp" />
+        android:orientation="vertical"
+        android:padding="22dp">
 
-    <Button
-        android:id="@+id/btnShizuku"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="1. Conceder permissão Shizuku"
-        android:layout_marginBottom="12dp" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp" />
 
-    <Button
-        android:id="@+id/btnAccessibility"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="2. Habilitar serviço de Acessibilidade"
-        android:layout_marginBottom="24dp" />
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Shizuku: verificando..."
+            android:layout_marginBottom="16dp" />
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Dispositivo do mouse (opcional)"
-        android:textStyle="bold" />
+        <Button
+            android:id="@+id/btnShizuku"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="1. Conceder permissão Shizuku"
+            android:layout_marginBottom="8dp" />
 
-    <EditText
-        android:id="@+id/editDevicePath"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:hint="Automático: detectar mouse"
-        android:inputType="text"
-        android:singleLine="true"
-        android:layout_marginBottom="12dp" />
+        <Button
+            android:id="@+id/btnAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="2. Ativar Acessibilidade do Lala"
+            android:layout_marginBottom="18dp" />
 
-    <Button
-        android:id="@+id/btnStart"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="▶ Iniciar captura" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tela onde o Roblox está aberto"
+            android:textStyle="bold" />
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="Segure o botão direito do mouse para mover a câmera. A captura será informada pela notificação."
-        android:textSize="13sp" />
+        <Button
+            android:id="@+id/btnSelectDisplay"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tela de destino: Automático"
+            android:layout_marginBottom="16dp" />
 
-</LinearLayout>
+        <TextView
+            android:id="@+id/tvSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Sensibilidade: 1,2x"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/seekSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="280"
+            android:progress="100"
+            android:layout_marginBottom="16dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Dispositivo do mouse (opcional)"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/editDevicePath"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Automático: detectar mouse"
+            android:inputType="text"
+            android:singleLine="true"
+            android:layout_marginBottom="12dp" />
+
+        <Button
+            android:id="@+id/btnStart"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Iniciar captura"
+            android:layout_marginBottom="8dp" />
+
+        <Button
+            android:id="@+id/btnStop"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Parar captura" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="No jogo, segure o botão direito para arrastar a câmera. O botão esquerdo continua nativo. Use a notificação ou o botão acima para parar."
+            android:textSize="13sp" />
+
+    </LinearLayout>
+</ScrollView>

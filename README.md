@@ -1,47 +1,56 @@
-# Lala — Mouse to Touch
+# Lala Mouse Fix — experimental
 
-Aplicativo Android experimental que lê o movimento relativo de um mouse físico e o converte em um gesto de toque contínuo. Foi pensado para testar movimento de câmera em jogos Android, incluindo Roblox.
+Aplicativo Android experimental para transformar movimentos relativos de um mouse físico em um gesto de arraste por toque. O foco é testar movimento de câmera no Roblox Android e no Samsung DeX, sem root, Magisk, KernelSU, LSPosed ou alteração do Knox.
 
-## Estado real do projeto
+## O que esta versão faz
 
-⚠️ **Experimental. Ainda não há garantia de funcionamento em todos os aparelhos ou jogos.** A captura de eventos depende de o Shizuku conseguir executar `getevent` e ler o dispositivo de entrada do mouse. A injeção usa `AccessibilityService.dispatchGesture()`, uma API de acessibilidade que pode ter latência e não equivale a entrada nativa de mouse.
+- Lê eventos `REL_X`, `REL_Y` e `BTN_RIGHT` por `getevent` executado com a identidade shell do Shizuku.
+- Detecta automaticamente um dispositivo que anuncia os eixos e botões esperados; também permite informar `/dev/input/eventX`.
+- Enquanto o botão direito está pressionado, converte deltas relativos em um gesto de arraste de acessibilidade.
+- Encadeia os gestos usando `StrokeDescription.continueStroke()` e espera `onCompleted` antes de enviar a próxima continuação.
+- Trata `onCancelled` e recusas de `dispatchGesture()`, em vez de continuar enviando gestos sem saber se foram aceitos.
+- Seleciona automaticamente uma tela externa quando possível e permite escolher manualmente um display.
+- Atualiza o alvo quando o DeX adiciona/remove uma tela, sem trocar o display no meio de um arraste ativo.
+- Começa o arraste na metade direita da tela, onde jogos mobile normalmente recebem o movimento da câmera.
+- Permite ajustar a sensibilidade e parar a captura pela tela do aplicativo ou pela notificação.
+- Não cria a mira/quadrado vermelho antigo.
 
-## Como funciona
+## Limitação essencial: não é Pointer Capture nativo
 
-1. O Shizuku executa `getevent -lp` para procurar automaticamente um dispositivo com movimento relativo X/Y e botões esquerdo/direito.
-2. O app lê os eventos `REL_X`, `REL_Y` e `BTN_RIGHT` do dispositivo escolhido.
-3. Enquanto o botão direito estiver pressionado, o Lala envia um gesto de toque contínuo. Ao soltar o botão direito, encerra o gesto.
-4. O botão esquerdo continua sendo tratado normalmente pelo Android e pelo jogo; o Lala não injeta um toque extra no centro da tela.
+O Lala **não injeta código no processo do Roblox e não chama `requestPointerCapture()` na janela do Roblox**.
 
-O antigo quadrado vermelho foi removido. Ele era apenas decorativo e não participava do controle.
+O leitor `getevent` é passivo: ele observa eventos do dispositivo, mas não executa `EVIOCGRAB`. Portanto, o Android continua entregando o mouse físico normalmente aos aplicativos. O clique esquerdo permanece nativo; o botão direito é observado pelo Lala para iniciar o arraste sintético, mas também pode continuar chegando ao jogo como evento físico.
 
-## Compilar
+A alternativa usa `AccessibilityService.dispatchGesture()` para enviar toques. Alguns jogos podem ignorar, cancelar ou interpretar esses gestos de maneira diferente de um mouse relativo real. A latência e o resultado no Roblox/DeX precisam ser medidos no aparelho. O projeto não promete ocultar o cursor físico nem reproduzir integralmente o comportamento do módulo root PointerCapture Fix.
 
-O workflow em `.github/workflows/build.yml` compila automaticamente ao enviar alterações para a branch `main`, ou manualmente pela aba Actions.
+## Requisitos
 
-Quando terminar:
-1. Abra a execução **Build APK** na aba Actions.
-2. Baixe o artifact `mouse-to-touch-debug-apk`.
-3. Extraia o ZIP e instale `app-debug.apk`.
+- Android 8.0 ou superior.
+- Shizuku iniciado (no Note10+ com Android 12, pode ser iniciado por Depuração sem fio).
+- Permissão Shizuku concedida ao Lala.
+- Serviço de Acessibilidade do Lala ativado.
+- Mouse físico que anuncie `REL_X`, `REL_Y`, `BTN_LEFT` e `BTN_RIGHT`.
 
-## Configurar no Android
+O Shizuku pode precisar ser iniciado novamente após reinicializar o telefone quando estiver usando Depuração sem fio.
 
-1. Instale e inicie o Shizuku usando Depuração sem fio.
-2. Abra o Lala e toque em **Conceder permissão Shizuku**.
-3. Ative o serviço **Mouse to Touch** nas configurações de Acessibilidade.
-4. Deixe o campo de dispositivo vazio para detecção automática. Só informe `/dev/input/eventX` manualmente se a detecção automática falhar e você souber o caminho correto.
-5. Toque em **Iniciar captura**.
-6. Confira a notificação do Lala. Ela informa se encontrou o mouse ou se houve falha.
-7. No jogo, segure o botão direito para iniciar o movimento da câmera e solte para encerrar.
+## Como usar
 
-## Limitações conhecidas
+1. Inicie o Shizuku pela Depuração sem fio.
+2. Abra o Lala e conceda a permissão Shizuku.
+3. Ative **Mouse to Touch** nas configurações de Acessibilidade.
+4. Em **Tela onde o Roblox está aberto**, escolha Automático ou selecione o display do DeX.
+5. Deixe o caminho do dispositivo vazio para detecção automática. Só informe um caminho manual se souber qual é o evento do mouse.
+6. Ajuste a sensibilidade.
+7. Toque em **Iniciar captura**.
+8. Abra o Roblox na tela selecionada e segure o botão direito para movimentar a câmera.
+9. Solte o botão direito para encerrar o arraste. Para encerrar tudo, use **Parar captura** ou a ação **Parar** da notificação.
 
-- Se o sistema não permitir que o Shizuku leia o dispositivo `/dev/input/eventX`, a captura falhará.
-- A lista de dispositivos pode conter touchpads e outros dispositivos. A detecção procura movimento relativo X/Y e botões esquerdo/direito, mas alguns fabricantes expõem os dispositivos de forma diferente.
-- `dispatchGesture()` foi criada para acessibilidade e automação, não para jogos em tempo real. Pode haver atraso, interrupção ou incompatibilidade com determinados jogos.
-- O toque sintético pode não ser interpretado pelo Roblox exatamente como um movimento de mouse com botão direito. Este comportamento precisa ser testado no aparelho e no jogo.
-- A mira visual/overlay não é necessária e foi removida.
+## Build
+
+A workflow **Build Lala Mouse Fix APK** é acionada ao enviar commits para `main` ou `fix/no-root-relative-mouse-v020`, e também pode ser executada manualmente.
+
+O artefato produzido chama-se `lala-mouse-fix-debug-apk` e contém `app-debug.apk`.
 
 ## Segurança
 
-O Lala pede permissões de Shizuku e Acessibilidade porque precisa ler eventos de entrada e enviar gestos. Conceda essas permissões apenas se confiar no código. O projeto é experimental e deve ser usado por sua conta e risco.
+Não requer root nem bootloader desbloqueado. Não exige firmware modificado e não deve disparar o Knox Warranty Bit. A permissão de Acessibilidade é poderosa: conceda-a somente após revisar e confiar no código. O app usa Shizuku para executar `getevent` com identidade shell.

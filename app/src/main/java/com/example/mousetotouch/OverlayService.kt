@@ -2,21 +2,27 @@ package com.example.mousetotouch
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
 import androidx.core.app.NotificationCompat
 import com.example.mousetotouch.input.MouseToTouchAccessibilityService
 import com.example.mousetotouch.input.RawMouseReader
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Faz a ponte entre o mouse físico e um gesto de toque contínuo.
- * O botão direito inicia/encerra o gesto usado para movimentar a câmera.
- * Prioriza a tela externa do DeX quando ela está conectada.
+ * Bridges relative mouse deltas to a continuous synthetic touch drag.
+ *
+ * This does not grab the evdev device exclusively and does not replace Android's
+ * native mouse pointer. The physical mouse continues to be delivered normally.
  */
 class OverlayService : Service() {
 
@@ -24,47 +30,105 @@ class OverlayService : Service() {
         const val CHANNEL_ID = "mouse_to_touch_channel"
         const val NOTIFICATION_ID = 1
         const val EXTRA_DEVICE_PATH = "device_path"
+        const val EXTRA_DISPLAY_ID = "display_id"
+        const val EXTRA_SENSITIVITY = "sensitivity"
+        const val ACTION_STOP = "com.example.mousetotouch.action.STOP"
+        const val NO_DISPLAY_OVERRIDE = -1
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var displayManager: DisplayManager
     private var mouseReader: RawMouseReader? = null
+
+    // All service state below is confined to the main thread.
     private var rightButtonDown = false
     private var cameraGestureStarted = false
-
     private var virtualX = 0f
     private var virtualY = 0f
-    private var screenWidth = 0
-    private var screenHeight = 0
+    private var screenWidth = 1
+    private var screenHeight = 1
     private var targetDisplayId = Display.DEFAULT_DISPLAY
     private var targetDisplayLabel = "tela principal"
+    private var preferredDisplayId = NO_DISPLAY_OVERRIDE
+    private var pendingDisplayRefresh = false
+    private var sensitivity = 1.2f
 
-    private val sensitivity = 1.2f
-    private val edgeMargin = 120f
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {
+            configureTargetDisplay()
+        }
+
+        override fun onDisplayRemoved(displayId: Int) {
+            configureTargetDisplay()
+        }
+
+        override fun onDisplayChanged(displayId: Int) {
+            configureTargetDisplay()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        displayManager.registerDisplayListener(displayListener, mainHandler)
+        startForegroundNotification("Procurando mouse e tela de destino...")
         configureTargetDisplay()
-        resetVirtualPointer()
-        startForegroundNotification("Alvo: $targetDisplayLabel")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        preferredDisplayId = intent?.getIntExtra(
+            EXTRA_DISPLAY_ID,
+            NO_DISPLAY_OVERRIDE
+        ) ?: NO_DISPLAY_OVERRIDE
+        sensitivity = (intent?.getFloatExtra(EXTRA_SENSITIVITY, 1.2f) ?: 1.2f)
+            .coerceIn(0.2f, 3.0f)
+
+        configureTargetDisplay()
+        val requestedPath = intent?.getStringExtra(EXTRA_DEVICE_PATH)
+        startMouseCapture(requestedPath)
+        return START_NOT_STICKY
     }
 
     private fun configureTargetDisplay() {
-        val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        val presentationDisplays = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        val externalDisplay = presentationDisplays.firstOrNull {
-            it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON
-        } ?: displayManager.displays.firstOrNull {
-            it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON
+        val activeDisplays = displayManager.displays.filter {
+            it.state != Display.STATE_OFF
         }
+        val defaultDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
 
-        val targetDisplay = externalDisplay ?: displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-        if (targetDisplay == null) {
-            val fallback = resources.displayMetrics
-            screenWidth = fallback.widthPixels.coerceAtLeast(1)
-            screenHeight = fallback.heightPixels.coerceAtLeast(1)
+        val selected = if (preferredDisplayId != NO_DISPLAY_OVERRIDE) {
+            activeDisplays.firstOrNull { it.displayId == preferredDisplayId }
+                ?: defaultDisplay
+        } else {
+            val presentation = displayManager
+                .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                .firstOrNull {
+                    it.displayId != Display.DEFAULT_DISPLAY && it.state != Display.STATE_OFF
+                }
+            presentation
+                ?: activeDisplays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
+                ?: defaultDisplay
+        } ?: run {
+            updateNotification("Nenhuma tela ativa foi encontrada.")
             return
         }
 
-        targetDisplayId = targetDisplay.displayId
+        if (cameraGestureStarted && selected.displayId != targetDisplayId) {
+            pendingDisplayRefresh = true
+            updateNotification("A tela mudou. Solte o botão direito para aplicar o novo destino.")
+            return
+        }
+
+        applyTargetDisplay(selected)
+    }
+
+    private fun applyTargetDisplay(display: Display) {
+        targetDisplayId = display.displayId
         targetDisplayLabel = if (targetDisplayId == Display.DEFAULT_DISPLAY) {
             "tela principal"
         } else {
@@ -72,17 +136,17 @@ class OverlayService : Service() {
         }
 
         @Suppress("DEPRECATION")
-        val metrics = DisplayMetrics().also { targetDisplay.getRealMetrics(it) }
+        val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
         screenWidth = metrics.widthPixels.coerceAtLeast(1)
         screenHeight = metrics.heightPixels.coerceAtLeast(1)
 
-        MouseToTouchAccessibilityService.instance?.setTargetDisplayId(targetDisplayId)
-    }
+        MouseToTouchAccessibilityService.instance?.let { accessibility ->
+            accessibility.setTargetDisplayId(targetDisplayId)
+            accessibility.setStatusListener { message -> updateNotification(message) }
+        }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val requestedPath = intent?.getStringExtra(EXTRA_DEVICE_PATH)
-        startMouseCapture(requestedPath)
-        return START_STICKY
+        resetVirtualPointer()
+        updateNotification("Destino: $targetDisplayLabel (${screenWidth}x${screenHeight}).")
     }
 
     private fun startMouseCapture(devicePath: String?) {
@@ -92,9 +156,17 @@ class OverlayService : Service() {
 
         mouseReader = RawMouseReader(
             requestedDevicePath = devicePath,
-            onDelta = { dx, dy -> handleDelta(dx, dy) },
-            onButton = { button, pressed -> handleButton(button, pressed) },
-            onStatus = { message -> updateNotification(message) }
+            onDelta = { dx, dy ->
+                // getevent reads on a background thread; keep service and display
+                // state on the main thread.
+                mainHandler.post { handleDelta(dx, dy) }
+            },
+            onButton = { button, pressed ->
+                mainHandler.post { handleButton(button, pressed) }
+            },
+            onStatus = { message ->
+                mainHandler.post { updateNotification(message) }
+            }
         )
         mouseReader?.start()
     }
@@ -108,7 +180,9 @@ class OverlayService : Service() {
             cameraGestureStarted = false
             return
         }
+
         accessibility.setTargetDisplayId(targetDisplayId)
+        accessibility.setStatusListener { message -> updateNotification(message) }
 
         if (!cameraGestureStarted) {
             resetVirtualPointer()
@@ -116,84 +190,121 @@ class OverlayService : Service() {
             cameraGestureStarted = true
         }
 
+        val minX = max(1f, screenWidth * 0.55f)
+        val maxX = min(screenWidth - 1f, screenWidth * 0.95f)
+        val minY = max(1f, screenHeight * 0.08f)
+        val maxY = min(screenHeight - 1f, screenHeight * 0.92f)
+
         val nextX = virtualX + dx * sensitivity
         val nextY = virtualY + dy * sensitivity
-        val nearEdge = nextX < edgeMargin ||
-            nextX > screenWidth - edgeMargin ||
-            nextY < edgeMargin ||
-            nextY > screenHeight - edgeMargin
+        val outsideSafeArea = nextX < minX || nextX > maxX ||
+            nextY < minY || nextY > maxY
 
-        if (nearEdge) {
-            accessibility.endDrag(virtualX, virtualY)
-            resetVirtualPointer()
-            accessibility.startDrag(virtualX, virtualY)
+        if (outsideSafeArea) {
+            val oldX = virtualX
+            val oldY = virtualY
+            val anchorX = screenWidth * 0.72f
+            val anchorY = screenHeight * 0.50f
+            val recenteredX = (anchorX + dx * sensitivity).coerceIn(minX, maxX)
+            val recenteredY = (anchorY + dy * sensitivity).coerceIn(minY, maxY)
+
+            accessibility.restartDrag(
+                oldX,
+                oldY,
+                anchorX,
+                anchorY,
+                recenteredX,
+                recenteredY
+            )
+            virtualX = recenteredX
+            virtualY = recenteredY
         } else {
-            virtualX = nextX.coerceIn(0f, screenWidth.toFloat())
-            virtualY = nextY.coerceIn(0f, screenHeight.toFloat())
+            virtualX = nextX.coerceIn(minX, maxX)
+            virtualY = nextY.coerceIn(minY, maxY)
             accessibility.continueDrag(virtualX, virtualY)
         }
     }
 
     private fun handleButton(button: RawMouseReader.MouseButton, pressed: Boolean) {
-        val accessibility = MouseToTouchAccessibilityService.instance
-
         when (button) {
             RawMouseReader.MouseButton.RIGHT -> {
                 if (pressed && !rightButtonDown) {
                     rightButtonDown = true
                     cameraGestureStarted = false
                     resetVirtualPointer()
-                    accessibility?.setTargetDisplayId(targetDisplayId)
-                    updateNotification("Segure o botão direito para mover a câmera ($targetDisplayLabel).")
+                    updateNotification("Segure o botão direito para mover a câmera em $targetDisplayLabel.")
                 } else if (!pressed && rightButtonDown) {
                     rightButtonDown = false
-                    if (cameraGestureStarted) accessibility?.endDrag(virtualX, virtualY)
+                    if (cameraGestureStarted) {
+                        MouseToTouchAccessibilityService.instance?.endDrag(virtualX, virtualY)
+                    }
                     cameraGestureStarted = false
-                    updateNotification("Mouse conectado. $targetDisplayLabel")
+
+                    if (pendingDisplayRefresh) {
+                        pendingDisplayRefresh = false
+                        configureTargetDisplay()
+                    } else {
+                        updateNotification("Mouse ativo. Destino: $targetDisplayLabel.")
+                    }
                 }
             }
 
-            // O clique esquerdo continua sendo tratado nativamente pelo Android/jogo.
+            // O clique esquerdo continua sendo entregue nativamente pelo Android.
             RawMouseReader.MouseButton.LEFT -> Unit
             RawMouseReader.MouseButton.MIDDLE -> Unit
         }
     }
 
     private fun resetVirtualPointer() {
-        virtualX = screenWidth / 2f
-        virtualY = screenHeight / 2f
+        // Start on the right half, where Roblox mobile normally accepts camera drags.
+        virtualX = (screenWidth * 0.72f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+        virtualY = screenHeight * 0.50f
     }
 
     private fun startForegroundNotification(message: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Mouse to Touch",
+                "Lala Mouse Fix",
                 NotificationManager.IMPORTANCE_LOW
             )
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Lala: Mouse to Touch")
-            .setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setOngoing(true)
-            .build()
-        startForeground(NOTIFICATION_ID, notification)
+        startForeground(NOTIFICATION_ID, buildNotification(message))
     }
 
     private fun updateNotification(message: String) {
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Lala: Mouse to Touch")
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification(message))
+    }
+
+    private fun buildNotification(message: String) =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Lala Mouse Fix")
             .setContentText(message)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                "Parar",
+                PendingIntent.getService(
+                    this,
+                    10,
+                    Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .build()
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
-    }
 
     override fun onDestroy() {
+        try {
+            displayManager.unregisterDisplayListener(displayListener)
+        } catch (_: Exception) {
+            // DisplayManager may already be shutting down.
+        }
+
         if (cameraGestureStarted) {
             MouseToTouchAccessibilityService.instance?.endDrag(virtualX, virtualY)
         }
