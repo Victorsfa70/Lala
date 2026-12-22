@@ -16,7 +16,7 @@
 
     <TextView
         android:id="@+id/tvStatus"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Shizuku: verificando..."
         android:layout_marginBottom="24dp" />
@@ -29,25 +29,25 @@
         android:layout_marginBottom="12dp" />
 
     <Button
-        android:id="@+id/btnOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="2. Conceder permissão de overlay"
-        android:layout_marginBottom="12dp" />
-
-    <Button
         android:id="@+id/btnAccessibility"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="3. Habilitar serviço de Acessibilidade"
+        android:text="2. Habilitar serviço de Acessibilidade"
         android:layout_marginBottom="24dp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Dispositivo do mouse (opcional)"
+        android:textStyle="bold" />
 
     <EditText
         android:id="@+id/editDevicePath"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="/dev/input/event8"
-        android:text="/dev/input/event8"
+        android:hint="Automático: detectar mouse"
+        android:inputType="text"
+        android:singleLine="true"
         android:layout_marginBottom="12dp" />
 
     <Button
@@ -55,5 +55,12 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="▶ Iniciar captura" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Segure o botão direito do mouse para mover a câmera. A captura será informada pela notificação."
+        android:textSize="13sp" />
 
 </LinearLayout>
