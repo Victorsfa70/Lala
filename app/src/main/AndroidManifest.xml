@@ -1,14 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Permissão pra desenhar a mira/overlay por cima de outros apps (ex: Roblox) -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
-    <!-- Necessário para manter o serviço de captura rodando enquanto o usuário joga -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- Declaramos que o app funciona com mouse/teclado externo -->
     <uses-feature android:name="android.hardware.type.pc" android:required="false" />
 
     <application
@@ -37,7 +32,6 @@
                 android:value="mouse_to_touch_input_bridge" />
         </service>
 
-        <!-- Serviço de Acessibilidade: injeta os gestos de toque sintéticos -->
         <service
             android:name=".input.MouseToTouchAccessibilityService"
             android:exported="true"
@@ -50,7 +44,6 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Registro padrão exigido pela Shizuku-API pra negociar o binder privilegiado -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
@@ -61,5 +54,4 @@
             android:directBootAware="true" />
 
     </application>
-
 </manifest>
