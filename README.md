@@ -11,7 +11,7 @@ Aplicativo Android experimental que lê o movimento relativo de um mouse físico
 1. O Shizuku executa `getevent -lp` para procurar automaticamente um dispositivo com movimento relativo X/Y e botões esquerdo/direito.
 2. O app lê os eventos `REL_X`, `REL_Y` e `BTN_RIGHT` do dispositivo escolhido.
 3. Enquanto o botão direito estiver pressionado, o Lala envia um gesto de toque contínuo. Ao soltar o botão direito, encerra o gesto.
-4. O botão esquerdo gera um toque simples.
+4. O botão esquerdo continua sendo tratado normalmente pelo Android e pelo jogo; o Lala não injeta um toque extra no centro da tela.
 
 O antigo quadrado vermelho foi removido. Ele era apenas decorativo e não participava do controle.
 
