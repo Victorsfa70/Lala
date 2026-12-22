@@ -4,8 +4,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import com.example.mousetotouch.input.MouseToTouchAccessibilityService
 import com.example.mousetotouch.input.RawMouseReader
@@ -13,7 +16,7 @@ import com.example.mousetotouch.input.RawMouseReader
 /**
  * Faz a ponte entre o mouse físico e um gesto de toque contínuo.
  * O botão direito inicia/encerra o gesto usado para movimentar a câmera.
- * Não desenha overlay: o antigo quadrado vermelho era apenas decorativo.
+ * Prioriza a tela externa do DeX quando ela está conectada.
  */
 class OverlayService : Service() {
 
@@ -31,17 +34,49 @@ class OverlayService : Service() {
     private var virtualY = 0f
     private var screenWidth = 0
     private var screenHeight = 0
+    private var targetDisplayId = Display.DEFAULT_DISPLAY
+    private var targetDisplayLabel = "tela principal"
 
     private val sensitivity = 1.2f
     private val edgeMargin = 120f
 
     override fun onCreate() {
         super.onCreate()
-        val metrics = resources.displayMetrics
+        configureTargetDisplay()
+        resetVirtualPointer()
+        startForegroundNotification("Alvo: $targetDisplayLabel")
+    }
+
+    private fun configureTargetDisplay() {
+        val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        val presentationDisplays = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+        val externalDisplay = presentationDisplays.firstOrNull {
+            it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON
+        } ?: displayManager.displays.firstOrNull {
+            it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON
+        }
+
+        val targetDisplay = externalDisplay ?: displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+        if (targetDisplay == null) {
+            val fallback = resources.displayMetrics
+            screenWidth = fallback.widthPixels.coerceAtLeast(1)
+            screenHeight = fallback.heightPixels.coerceAtLeast(1)
+            return
+        }
+
+        targetDisplayId = targetDisplay.displayId
+        targetDisplayLabel = if (targetDisplayId == Display.DEFAULT_DISPLAY) {
+            "tela principal"
+        } else {
+            "tela externa / DeX (display $targetDisplayId)"
+        }
+
+        @Suppress("DEPRECATION")
+        val metrics = DisplayMetrics().also { targetDisplay.getRealMetrics(it) }
         screenWidth = metrics.widthPixels.coerceAtLeast(1)
         screenHeight = metrics.heightPixels.coerceAtLeast(1)
-        resetVirtualPointer()
-        startForegroundNotification("Preparando captura do mouse...")
+
+        MouseToTouchAccessibilityService.instance?.setTargetDisplayId(targetDisplayId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,6 +108,7 @@ class OverlayService : Service() {
             cameraGestureStarted = false
             return
         }
+        accessibility.setTargetDisplayId(targetDisplayId)
 
         if (!cameraGestureStarted) {
             resetVirtualPointer()
@@ -88,8 +124,6 @@ class OverlayService : Service() {
             nextY > screenHeight - edgeMargin
 
         if (nearEdge) {
-            // Reinicia o toque no centro para o dedo virtual não ficar preso
-            // nos limites físicos da tela.
             accessibility.endDrag(virtualX, virtualY)
             resetVirtualPointer()
             accessibility.startDrag(virtualX, virtualY)
@@ -109,21 +143,18 @@ class OverlayService : Service() {
                     rightButtonDown = true
                     cameraGestureStarted = false
                     resetVirtualPointer()
-                    updateNotification("Botão direito pressionado: controlando a câmera.")
+                    accessibility?.setTargetDisplayId(targetDisplayId)
+                    updateNotification("Segure o botão direito para mover a câmera ($targetDisplayLabel).")
                 } else if (!pressed && rightButtonDown) {
                     rightButtonDown = false
-                    if (cameraGestureStarted) {
-                        accessibility?.endDrag(virtualX, virtualY)
-                    }
+                    if (cameraGestureStarted) accessibility?.endDrag(virtualX, virtualY)
                     cameraGestureStarted = false
-                    updateNotification("Mouse conectado. Segure o botão direito para mover a câmera.")
+                    updateNotification("Mouse conectado. $targetDisplayLabel")
                 }
             }
 
             // O clique esquerdo continua sendo tratado nativamente pelo Android/jogo.
-            // Não simulamos um toque no centro porque o Lala não rastreia o cursor nativo.
             RawMouseReader.MouseButton.LEFT -> Unit
-
             RawMouseReader.MouseButton.MIDDLE -> Unit
         }
     }
@@ -159,8 +190,7 @@ class OverlayService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setOngoing(true)
             .build()
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification)
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
     }
 
     override fun onDestroy() {
